@@ -1,7 +1,7 @@
 // Keeps a copy of the app on the phone so it opens without internet.
 // It opens the saved copy at once, then fetches any update for next time.
 const CACHE = 'my-spending-app';
-const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const FILES = ['./', 'index.html', 'manifest.webmanifest', 'mana-180.png', 'mana-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

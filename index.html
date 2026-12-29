@@ -25,7 +25,7 @@ button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 button:active{opacity:.55}
 html{overscroll-behavior:none}html:has(dialog[open]){overflow:hidden}
 .go,.alt,.pay,.keys button,.add{transition:transform .1s ease-out,opacity .1s}.go:active,.alt:active,.pay:active,.keys button:active,.add:active{opacity:.8;transform:scale(.96)}
-:focus-visible{outline:3px solid #8a4fd0;outline-offset:2px}
+:focus-visible{outline:3px solid #8a4fd0;outline-offset:2px}@media(hover:none){select:focus-visible{outline:none}}
 h1,h2,p{margin:0}
 .num{font-variant-numeric:tabular-nums}
 svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
@@ -219,14 +219,19 @@ const fmt=(a,cur)=>{a=Math.round(a);const dec=cur==='MYR'||a%100?2:0;return (a<0
 const fmtR=(a,cur)=>fmt(cur==='TWD'?Math.round(a/100)*100:a,cur);
 
 /* ---------- data ---------- */
-const fresh=()=>({v:1,
- wallets:[['cash','Cash','TWD'],['bank','Bank','TWD'],['easy','EasyCard','TWD'],['rm','Ringgit wallet','MYR']].map(([id,name,cur])=>({id,name,cur,open:0})),
+// Starting wallets for each main currency. A phone set to Malaysian time starts in RM; everyone can switch.
+const START={TWD:[['cash','Cash','TWD'],['bank','Bank','TWD'],['easy','EasyCard','TWD'],['rm','Ringgit wallet','MYR']],MYR:[['cash','Cash','MYR'],['bank','Bank','MYR'],['ewal','E-wallet','MYR']]};
+const startWallets=c=>START[c].map(([id,name,cur])=>({id,name,cur,open:0}));
+const guessCur=()=>/Kuala_Lumpur|Kuching/.test(Intl.DateTimeFormat().resolvedOptions().timeZone)?'MYR':'TWD';
+const fresh=(c=guessCur())=>({v:1,main:c,
+ wallets:startWallets(c),
  cats:[['food','Food & Beverage','food',28],['shop','Shopping','shop',160],['health','Health & Fitness','health',205],['trans','Transportation','transport',50],['gift','Gifts & Donations','gift',345],['bill','Bills & Utilities','bill',255],['fun','Entertainment','fun',300],['study','Education','study',95],['travel','Travel','travel',185],['other','Other Expense','tag',225]].map(([id,name,icon,h])=>({id,name,icon,h,type:'out'}))
  .concat([['allow','Allowance','coins',50],['pay','Salary','salary',165],['schol','Scholarship','scholar',240],['oin','Other income','tag',225]].map(([id,name,icon,h])=>({id,name,icon,h,type:'in'}))),
- tx:[],budgets:[],goals:[],bills:[],view:'TWD',theme:'green',mode:'auto',backed:'',since:0,sample:false});
+ tx:[],budgets:[],goals:[],bills:[],view:c,theme:'green',mode:'auto',backed:'',since:0,sample:false});
 
 const okYear=d=>+d.slice(0,4)>=2000&&+d.slice(0,4)<=new Date().getFullYear()+2;
 const isDate=d=>/^\d{4}-\d\d-\d\d$/.test(d)&&iso(local(d))===d;
+const okRate=n=>Number.isFinite(n)&&n>1&&n<100; // NT$ for one RM
 function check(s){ // refuses a file that isn't one of our backups
   const ok=s&&s.v===1&&['wallets','cats','tx','budgets'].every(k=>Array.isArray(s[k]));
   if(!ok)throw Error('This is not a backup from this app.');
@@ -241,6 +246,7 @@ function check(s){ // refuses a file that isn't one of our backups
   const p=s.plan,isM=m=>typeof m==='string'&&isDate(m+'-01');
   if(!(p&&SYM[p.cur]&&int(p.have)&&isM(p.start)&&Array.isArray(p.steps)&&p.steps.length&&p.steps.every(x=>isM(x.from)&&int(x.allow)&&int(x.limit)&&x.allow>0&&x.limit>=0)))delete s.plan;
   else p.fix=Object.fromEntries(Object.entries(p.fix||{}).filter(([m,v])=>isM(m)&&(v==='skip'||int(v))));
+  if(!SYM[s.main])s.main=s.plan?.cur||s.wallets[0].cur;if(!(s.fx&&okRate(s.fx.r)&&isDate(s.fx.d)&&Number.isFinite(s.fx.at)))delete s.fx;
   s.goals=(Array.isArray(s.goals)?s.goals:[]).filter(g=>g&&typeof g.id==='string'&&int(g.a)&&g.a>0&&int(g.got)&&g.got>=0&&isM(g.by));
   s.bills=(Array.isArray(s.bills)?s.bills:[]).filter(b=>b&&typeof b.id==='string'&&int(b.a)&&b.a>0&&C.has(b.c)&&W.has(b.w)&&int(b.day)&&b.day>=1&&b.day<=31);
   if(!Object.hasOwn(THEMES,s.theme))s.theme='green';if(!['light','dark'].includes(s.mode))s.mode='auto';
@@ -275,7 +281,24 @@ const balance=w=>S.tx.reduce((n,t)=>t.w===w.id?n+(t.t==='in'?t.a:-t.a):t.t==='mo
 ;
 // A wallet that only holds month totals brought over from another app is history, not somewhere money is kept.
 const isHistory=w=>{let any=false;for(const t of S.tx)if(t.w===w.id||t.w2===w.id){if(!t.sum)return false;any=true}return any};
-const liveWallets=()=>{const l=S.wallets.filter(w=>!isHistory(w));return l.length?l:S.wallets};
+const base=()=>S.main;
+const curs=()=>base()==='MYR'?['MYR','TWD']:['TWD','MYR'];
+const mainFirst=l=>[...l].sort((a,b)=>(b.cur===base())-(a.cur===base()));
+const liveWallets=()=>{const l=S.wallets.filter(w=>!isHistory(w));return mainFirst(l.length?l:S.wallets)};
+/* ---------- exchange rate ----------
+   Only used to show what an amount in the other currency is worth. Entries, limits and savings are never converted.
+   Asked for at most twice a day, and only by people who have wallets in both currencies. */
+const about=(a,cur)=>cur===base()||!S.fx?'':'about '+fmtR(Math.round(cur==='MYR'?a*S.fx.r:a/S.fx.r),base());
+let asking=false;
+async function getRate(){
+  if(window.claude||asking||!both()||S.fx&&Math.abs(Date.now()-S.fx.at)<432e5)return;
+  asking=true;
+  try{
+    const q=await fetch('https://api.frankfurter.dev/v2/rate/MYR/TWD',{credentials:'omit',referrerPolicy:'no-referrer'}),j=await q.json();
+    if(q.ok&&j.base==='MYR'&&j.quote==='TWD'&&okRate(j.rate)&&isDate(j.date)){S.fx={r:j.rate,d:j.date,at:Date.now()};save();if(!dlg.open&&query===null)render()}
+  }catch{}
+  asking=false;
+}
 /* ---------- savings ----------
    Saved in a month = allowance + any other income - spending.
    The allowance is assumed to arrive each month unless an Allowance entry says otherwise.
@@ -370,7 +393,7 @@ function listHTML(){
   const cal=S.show==='cal';
   if(!l.length&&!cal)return `<div class="empty"><b>${S.tx.length?'Nothing here in '+monthName(month):'No entries yet'}</b>Tap the plus button to add ${S.tx.length?'something':'your first one'}.</div>`;
   const stat=(n,v,k)=>`<div><small>${n}</small><b class="${k}">${fmtR(v,c)}</b></div>`;
-  return `<section class="card num"><div class="stats">${i?stat('Income',i,'in'):''}${stat('Spent',o,'out')}${i?stat('Left over',i-o,''):''}</div><div class="vw"><select id="show" aria-label="Show entries as"><option value="list" ${cal?'':'selected'}>List</option><option value="cal" ${cal?'selected':''}>Calendar</option></select><button class="rep" data-act="tab" data-v="reports">${ic('chart')}Report</button></div></section>`+(cal?calendar(l):groups(l));
+  return `<section class="card num"><div class="stats">${i?stat('Income',i,'in'):''}${stat('Spent',o,'out')}${i?stat('Left over',i-o,''):''}</div>${c!==base()&&S.fx&&(o||i)?`<p style="color:var(--soft);font-size:14px;margin-top:8px">${o?`Spent ${about(o,c)}`:`Income ${about(i,c)}`}, at RM1 = NT$${S.fx.r.toFixed(2)}</p>`:''}<div class="vw"><select id="show" aria-label="Show entries as"><option value="list" ${cal?'':'selected'}>List</option><option value="cal" ${cal?'selected':''}>Calendar</option></select><button class="rep" data-act="tab" data-v="reports">${ic('chart')}Report</button></div></section>`+(cal?calendar(l):groups(l));
 }
 // Opened in a phone's browser instead of from its icon: an iPhone keeps the two apart, so data typed here can be left behind.
 const inBrowser=()=>!window.claude&&matchMedia('(pointer:coarse)').matches&&!matchMedia('(display-mode:standalone)').matches&&!navigator.standalone;
@@ -396,7 +419,7 @@ function trend(cur){
   <div class="trend" role="img" aria-label="Running total of spending this month"><svg viewBox="0 0 100 100" preserveAspectRatio="none">${lim?`<path class="lim" d="M0 ${(100-lim/max*96).toFixed(2)}L100 ${(100-lim/max*96).toFixed(2)}"/>`:''}${avg?`<path class="avg" d="${pt(avg)}"/>`:''}<path class="now" d="${pt(mine)}"/></svg></div><div class="ticks num"><span>1</span><span>${Math.round(n/2)}</span><span>${n}</span></div>
   <div class="key"><span><i></i>This month</span>${avg?`<span><i class="g"></i>Average of last ${old.length===1?'month':old.length+' months'}</span>`:''}${lim?`<span><i class="l"></i>Limit ${fmtR(lim,cur)}</span>`:''}</div>`;
 }
-const curSeg=()=>both()?`<div style="width:128px">${seg('view',[['TWD','NT$'],['MYR','RM']],vcur())}</div>`:'';
+const curSeg=()=>both()?`<div style="width:128px">${seg('view',curs().map(c=>[c,SYM[c]]),vcur())}</div>`:'';
 // One line a day. Each round shuffles them all, so none comes back until the rest have had a turn.
 const LINES=["Mana duit? Good question.", "Tahan. Sikit lagi.", "Wallet on life support.", "Boba can wait. Probably.", "Window shopping is free.", "You have snacks at home.", "Be brave. Close Shopee.", "Sale? What sale?", "7-Eleven is not a kitchen.", "Noodles believe in you.", "Your wallet needs a nap.", "Today's budget: vibes.", "Cart full. Wallet empty.", "Say it: I'm just looking.", "Water is also a drink.", "Friends with cars are gold.", "Your wallet left you on read.", "Broke is a mindset. Mostly.", "Main character, side budget.", "Survive now, flex later.", "Treat yourself to nothing.", "Night market? Eyes only.", "Discount is still spending.", "Coins count. Check the sofa.", "Kaya one day. Not today.", "Jangan. Put it back.", "Sabar. Money is coming.", "Think twice. Then don't.", "Future you says thanks.", "Buffet is an investment.", "Old clothes are vintage.", "Leftovers are a lifestyle.", "Still alive. Great work.", "Stay strong. Stay home.", "Not broke. Pre-rich.", "Hide the card from yourself.", "Sleep is free. Sleep more.", "Limited edition? So is cash.", "Your bank app misses you.", "Stay strong. No unboxing."];
 function lineOf(day){
@@ -411,12 +434,12 @@ function till(){
 function home(){
   const c=vcur(),l=S.tx.filter(t=>t.d.startsWith(today().slice(0,7))&&curOf(t)===c&&t.t==='out'&&counts(t)),by=new Map();
   l.forEach(t=>by.set(t.c,(by.get(t.c)||0)+t.a));
-  const tot=sum(l,'out'),top=[...by].sort((a,b)=>b[1]-a[1]).slice(0,3),hid=(a,k)=>S.hide?SYM[k]+' ••••':fmt(a,k),main=S.wallets[0].cur,other=both()?(main==='TWD'?'MYR':'TWD'):null;
+  const tot=sum(l,'out'),top=[...by].sort((a,b)=>b[1]-a[1]).slice(0,3),hid=(a,k)=>S.hide?SYM[k]+' ••••':fmt(a,k),main=base(),other=both()?(main==='TWD'?'MYR':'TWD'):null;
     const rec=S.tx.filter(t=>t.d<=today()&&!t.sum);
   const eye=`<button class="sq" data-act="hide" aria-label="${S.hide?'Show':'Hide'} amounts">${ic(S.hide?'eyeoff':'eye')}</button>`;
-  const totals=`<p class="big num">${hid(total(main),main)}</p>${other?`<p class="num" style="font-size:19px;font-weight:700">${hid(total(other),other)}</p>`:''}<p class="lab">Total balance</p>`;
+  const totals=`<p class="big num">${hid(total(main),main)}</p>${other?`<p class="num" style="font-size:19px;font-weight:700">${hid(total(other),other)}${!S.hide&&total(other)&&S.fx?`<small style="font-weight:400;color:var(--bandsoft)"> ${about(total(other),other)}</small>`:''}</p>`:''}<p class="lab">Total balance</p>`;
   let hero=totals;
-  if(S.plan){
+  if(S.plan?.cur===main){
     const{x,left}=room(),k=S.plan.cur,n=daysLeft(),mon=monthName(x.m,{month:'long'}),amt=a=>S.hide?SYM[k]+' ••••':fmtR(a,k);
     hero=`<p class="lab">${left<0?`Over your ${mon} limit by`:`Left to spend in ${mon}`}</p><p class="big num">${amt(Math.abs(left))}</p><p class="lab">${left<0?`Limit ${amt(x.limit)}. More spending now uses your savings.`:`${amt(Math.floor(left/n/100)*100)} a day for ${n===1?'today':`the next ${n} days`}`}</p><span class="track onb"><i style="width:${x.limit?Math.min(100,(x.limit-left)/x.limit*100):100}%"></i></span>`;
   }
@@ -461,7 +484,7 @@ function startCard(){
   if(S.sample||S.tx.length>2)return '';
   const st=[[S.tx.length,'add','plus','Add your first entry','Or tap the plus button any time'],[S.plan,'plan','save2','Set up savings','Your allowance and spending limit'],[S.wallets.some(w=>w.open),'goaccount','wallet','Enter wallet balances','What is in each one right now']];
   if(st.every(x=>x[0]))return '';
-  return `<section class="card"><h2>Get started</h2>${st.map(([ok,a,i,t,d])=>`<button class="row" data-act="${a}" ${ok?'disabled':''}>${icon(ok?'check':i,ok?140:205)}<span class="t"><b>${t}</b><small>${ok?'Done':d}</small></span>${ok?'':ic('right')}</button>`).join('')}${S.tx.length?'':'<button class="alt" data-act="restore">I have a backup to restore</button>'}</section>`;
+  return `<section class="card"><div class="ch"><h2>Get started</h2>${S.tx.length?'':`<div style="width:128px" role="group" aria-label="Main currency">${seg('main',[['TWD','NT$'],['MYR','RM']],base())}</div>`}</div>${st.map(([ok,a,i,t,d])=>`<button class="row" data-act="${a}" ${ok?'disabled':''}>${icon(ok?'check':i,ok?140:205)}<span class="t"><b>${t}</b><small>${ok?'Done':d}</small></span>${ok?'':ic('right')}</button>`).join('')}${S.tx.length?'':'<button class="alt" data-act="restore">I have a backup to restore</button>'}</section>`;
 }
 let allMonths=false;
 function savedCard(past){
@@ -484,7 +507,7 @@ function account(){
   const li=(act,i,h,t,s)=>`<button class="row" data-act="${act}">${icon(i,h)}<span class="t"><b>${t}</b><small>${s}</small></span></button>`;
   return `<header class="band"><div class="top"><span></span><h1>Account</h1><span></span></div></header><div class="pad">
   <section class="card"><div class="ch"><h2>Wallets</h2><button class="link" data-act="wallet" data-v="">Add</button></div>${S.wallets.map(w=>`<button class="row" data-act="wallet" data-v="${esc(w.id)}">${icon('wallet',w.cur==='MYR'?205:45)}<span class="t"><b>${esc(w.name)}</b></span><span class="a num">${fmt(balance(w),w.cur)}</span></button>`).join('')}</section>
-  <section class="card">${li('cats','tag',300,'Categories','Rename, add or remove')}${li('look','palette',340,'Colour theme',THEMES[S.theme][0]+{auto:', follows your phone',light:', light',dark:', dark'}[S.mode])}</section>
+  <section class="card">${li('money','coins',50,'Main currency',SYM[base()]+(both()&&S.fx?`, RM1 = NT$${S.fx.r.toFixed(2)}`:''))}${li('cats','tag',300,'Categories','Rename, add or remove')}${li('look','palette',340,'Colour theme',THEMES[S.theme][0]+{auto:', follows your phone',light:', light',dark:', dark'}[S.mode])}</section>
   <section class="card"><h2>Your data</h2>${li('backup','save',165,'Save a backup',S.backed?'Last saved '+(S.backed===today()?'today':dayName(S.backed)):'Never backed up')}${li('restore','restore',205,'Restore a backup','Replaces what is on this phone')}${li('import','import',45,'Import a CSV file','From your bank or another app')}${li('csv','bill',250,'Export as a spreadsheet','CSV for Excel or Google Sheets')}</section>
   <p style="color:var(--soft);font-size:14px;text-align:center;padding:4px 16px 12px">${S.tx.length.toLocaleString()} ${S.tx.length===1?'entry':'entries'}, stored only on this device.<br>Mana Duit?</p></div>`;
 }
@@ -548,7 +571,7 @@ function drawEntry(){
   // categories you use most come first, and stay put while the sheet is open
   ed.order??={};
   const cs=mv?[]:(ed.order[ed.t]??=S.cats.filter(c=>c.type===ed.t&&(!c.arch||c.id===ed.c)).sort((a,b)=>(b.id===ed.c)-(a.id===ed.c)||(use.get(b.id)||0)-(use.get(a.id)||0)).map(c=>c.id)).map(cat),few=!ed.all&&cs.length>8;
-  const opt=sel=>S.wallets.filter(w=>w.id===sel||!isHistory(w)).map(w=>`<option value="${esc(w.id)}" ${w.id===sel?'selected':''}>${esc(w.name)} (${SYM[w.cur]})</option>`).join('');
+  const opt=sel=>mainFirst(S.wallets).filter(w=>w.id===sel||!isHistory(w)).map(w=>`<option value="${esc(w.id)}" ${w.id===sel?'selected':''}>${esc(w.name)} (${SYM[w.cur]})</option>`).join('');
   const cross=mv&&ed.w2&&wal(ed.w).cur!==wal(ed.w2).cur,y=new Date();y.setDate(y.getDate()-1);
   const note=`<input id="en" ${mv?'class="wide" style="margin:0 0 8px"':''} placeholder="Note" aria-label="Note" autocomplete="off" maxlength="200" value="${esc(ed.n)}">`;
   sheet(ed.old?'Edit transaction':'Add transaction',`${seg('etype',[['out','Expense'],['in','Income'],['move','Transfer']],ed.t)}
@@ -562,7 +585,7 @@ function drawEntry(){
 }
 function drawAmt(){
   const c=wal(ed.w).cur,v=calc(ed.s),sumy=/[+−]/.test(ed.s);
-  const am=$('#amt');am.style.fontSize='';am.innerHTML=`<small>${sumy?esc(ed.s):''}</small>${sumy?(v?fmt(v,c):'…'):SYM[c]+esc((ed.s||'0').replace(/^\d+/,m=>Number(m).toLocaleString('en-US')))}`;
+  const am=$('#amt');am.style.fontSize='';am.innerHTML=`<small>${[sumy?esc(ed.s):'',v?about(v,c):''].filter(Boolean).join(', ')}</small>${sumy?(v?fmt(v,c):'…'):SYM[c]+esc((ed.s||'0').replace(/^\d+/,m=>Number(m).toLocaleString('en-US')))}`;
   for(let z=40;am.scrollWidth>am.clientWidth&&z>20;)am.style.fontSize=--z+'px';
 }
 function press(k){
@@ -599,9 +622,16 @@ function walletSheet(id){
   const w=wal(id),used=w&&(S.tx.some(t=>t.w===id||t.w2===id)||S.bills.some(b=>b.w===id));
   ed={id};
   sheet(w?'Edit wallet':'New wallet',`<label class="f">Name<input id="wn" maxlength="40" autocomplete="off" value="${esc(w?.name)}"></label>
-  <label class="f">Currency${used?' (fixed, because it has entries)':''}<select id="wc" ${used?'disabled':''}>${Object.keys(SYM).map(c=>`<option value="${c}" ${w?.cur===c?'selected':''}>${SYM[c]}</option>`).join('')}</select></label>
+  <label class="f">Currency${used?' (fixed, because it has entries)':''}<select id="wc" ${used?'disabled':''}>${curs().map(c=>`<option value="${c}" ${w?.cur===c?'selected':''}>${SYM[c]}</option>`).join('')}</select></label>
   <label class="f">Balance before your first entry<input id="wo" inputmode="text" autocomplete="off" value="${w?plain(w.open):'0'}"></label>
   <p class="err" role="alert"></p><button class="go" data-act="wsave">Save</button>${w&&!used&&S.wallets.length>1?`<button class="alt del" data-act="wdel">Delete</button>`:''}`);
+}
+function curSheet(){
+  ed=null;const o=curs()[1];
+  sheet('Main currency',`${seg('main',[['TWD','NT$'],['MYR','RM']],base())}
+  <p style="margin-top:12px">Home, a new savings plan and new entries use ${SYM[base()]}. Entries you already have keep their own currency.</p>
+  ${S.plan&&S.plan.cur!==base()?`<p style="margin-top:10px">Your savings plan stays in ${SYM[S.plan.cur]}. To plan in ${SYM[base()]}, remove that plan in Savings and set up a new one.</p>`:''}
+  ${both()?`<p style="margin-top:10px;color:var(--soft)">${S.fx?`RM1 = NT$${S.fx.r.toFixed(2)}${S.fx.d===today()?' today':` on ${dayName(S.fx.d)}`}, from`:'The exchange rate appears after the app has been online. It comes from'} <a href="https://frankfurter.dev" target="_blank" rel="noopener" style="color:inherit">Frankfurter</a>. It only shows what ${SYM[o]} amounts are worth. Your entries are not sent.</p>`:''}`);
 }
 function catSheet(id){
   const c=cat(id);ed={id,icon:c?.icon||'tag',h:c?.h??Math.floor(Math.random()*360)};
@@ -613,7 +643,7 @@ function catSheet(id){
 }
 function planSheet(){
   const p=S.plan,st=p?.steps.at(-1);ed={};
-  sheet(p?'Edit savings plan':'Set up savings',`<label class="f">Allowance each month, in ${SYM[p?.cur||S.wallets[0].cur]}<input id="pa" inputmode="decimal" autocomplete="off" value="${st?plain(st.allow):''}"></label>
+  sheet(p?'Edit savings plan':'Set up savings',`<label class="f">Allowance each month, in ${SYM[p?.cur||base()]}<input id="pa" inputmode="decimal" autocomplete="off" value="${st?plain(st.allow):''}"></label>
   <label class="f">Most you want to spend each month<input id="pl" inputmode="decimal" autocomplete="off" value="${st?plain(st.limit):''}"></label>
   ${p?'<p style="color:var(--soft);font-size:14px;margin-top:6px">Changes to these two apply from this month on.</p>':''}<p style="color:var(--soft);font-size:14px;margin-top:6px">The app assumes this arrives every month. If you also record it, use the Allowance category, or it is counted twice.</p>
   <label class="f">Savings you already had before the first month<input id="ph" inputmode="decimal" autocomplete="off" value="${p?plain(p.have):'0'}"></label>
@@ -783,7 +813,7 @@ function doImport(){
 }
 /* ---------- sample ---------- */
 function sample(){
-  S={...fresh(),theme:S?.theme||'green',mode:S?.mode||'auto',show:S?.show,till:S?.till};S.sample=true;let r=7;const rnd=()=>(r=(r*16807)%2147483647)/2147483647,now=today();
+  S={...fresh('TWD'),theme:S?.theme||'green',mode:S?.mode||'auto',show:S?.show,till:S?.till};S.sample=true;let r=7;const rnd=()=>(r=(r*16807)%2147483647)/2147483647,now=today();
   const add=(d,t,c,a,w,n)=>{if(d<=now)S.tx.push({id:uid(),t,a:a*100,c,w,d,n})};
   for(let k=-5;k<=0;k++){const m=addMonth(now.slice(0,7),k),[y,mm]=m.split('-').map(Number),days=new Date(y,mm,0).getDate();
     add(m+'-01','in','allow',15000,'bank','');add(m+'-05','out','bill',499,'bank','Mobile plan');add(m+'-08','out','health',1200,'bank','Gym');
@@ -812,7 +842,7 @@ const A={
   month:v=>{month=v;render();scrollTo(0,0)},kind:v=>{kind=v;render()},
   show:v=>{S.show=v;save();render()},till:()=>{S.till=S.till==='year'?'month':'year';save();$('.till').outerHTML=till();$('.till').classList.add('flip');$('.till').focus({preventScroll:true})},calday:v=>{calDay=v;render()},
   search:()=>{query='';render();$('#q').focus()},nosearch:()=>{query=null;render()},
-  pickwallet:()=>{ed=null;const o=(v,n,b,i)=>`<button class="row" data-act="view" data-v="${esc(v)}" ${v===S.view?'aria-current="true"':''}>${i}<span class="t"><b>${esc(n)}</b>${v===S.view?'<small>Showing now</small>':''}</span><span class="a num">${b}</span></button>`;sheet('Choose a wallet',Object.keys(SYM).filter(c=>S.wallets.some(w=>w.cur===c)).map(c=>o(c,both()?`All ${SYM[c]} wallets`:'All wallets',fmt(total(c),c),icon('coins',280))).join('')+S.wallets.filter(w=>w.id===S.view||!isHistory(w)).map(w=>o(w.id,w.name,fmt(balance(w),w.cur),icon('wallet',w.cur==='MYR'?205:45))).join(''))},
+  pickwallet:()=>{ed=null;const o=(v,n,b,i)=>`<button class="row" data-act="view" data-v="${esc(v)}" ${v===S.view?'aria-current="true"':''}>${i}<span class="t"><b>${esc(n)}</b>${v===S.view?'<small>Showing now</small>':''}</span><span class="a num">${b}</span></button>`;sheet('Choose a wallet',curs().filter(c=>S.wallets.some(w=>w.cur===c)).map(c=>o(c,both()?`All ${SYM[c]} wallets`:'All wallets',fmt(total(c),c),icon('coins',280))).join('')+S.wallets.filter(w=>w.id===S.view||!isHistory(w)).map(w=>o(w.id,w.name,fmt(balance(w),w.cur),icon('wallet',w.cur==='MYR'?205:45))).join(''))},
   drill:v=>{const i=v.lastIndexOf('|'),id=v.slice(0,i),m=v.slice(i+1),k=cat(id),l=S.tx.filter(t=>t.c===id&&t.d.startsWith(m)&&(tab==='home'?curOf(t)===vcur():inView(t)));ed=null;sheet(esc(k.name),`<p style="color:var(--soft)">${l.length} ${l.length===1?'entry':'entries'} in ${monthName(m)}</p>${newest(l).map(t=>txRow(t,true)).join('')}`)},
   cats:()=>{ed=null;sheet('Categories',[['out','Expense'],['in','Income']].map(([k,n])=>`<h2 style="font-size:17px;margin:10px 0 4px">${n}</h2><div class="picks">${S.cats.filter(c=>c.type===k&&!c.arch).map(c=>`<button data-act="cat" data-v="${esc(c.id)}">${icon(c.icon,c.h)}<span>${esc(c.name)}</span></button>`).join('')}</div>`).join('')+`<button class="go" data-act="cat" data-v="">Add a category</button>`)},
   move:()=>entry(null,'move'),eall:()=>{ed.all=true;drawEntry()},eday:v=>{ed.d=v;drawEntry()},
@@ -821,6 +851,12 @@ const A={
   close:shut,
   etype:v=>{ed.t=v;if(cat(ed.c)?.type!==v)ed.c='';drawEntry()},epick:v=>{ed.c=v;if(!ed.old&&!ed.byHand&&SYM[S.view]){const p=S.tx.findLast(t=>t.c===v&&!t.sum&&curOf(t)===wal(ed.w).cur);if(p)ed.w=p.w}drawEntry()},key:press,esave:saveEntry,
   edel:()=>{const b=snap(),id=ed.old;S.tx=S.tx.filter(t=>t.id!==id);touch();shut();commit('Deleted',undoTo(b))},
+  money:curSheet,
+  main:v=>{
+    if(v===base())return;const b=snap(),same=JSON.stringify(S.wallets)===JSON.stringify(startWallets(S.main));
+    if(same&&!S.tx.length&&!S.plan&&!S.bills.length)S.wallets=startWallets(v);
+    else if(!S.wallets.some(w=>w.cur===v))S.wallets.push({id:uid(),name:v==='MYR'?'Ringgit wallet':'NT$ wallet',cur:v,open:0});
+    S.main=S.view=v;S.last='';touch();const open=dlg.open;commit(`Main currency is ${SYM[v]}`,undoTo(b));if(open)curSheet();getRate()},
   wallet:walletSheet,
   wsave:()=>{const name=$('#wn').value.trim(),o=$('#wo').value.trim(),open=/^0*(\.0*)?$/.test(o)?0:money(o),w=wal(ed.id);if(!name)return fail('Give the wallet a name.');if(open===null)return fail('Enter the balance as a number.');
     const b=snap();if(w)Object.assign(w,{name,open,cur:$('#wc').value});else S.wallets.push({id:uid(),name,open,cur:$('#wc').value});touch();shut();commit('Saved',undoTo(b))},
@@ -838,7 +874,7 @@ const A={
   openmonth:v=>{S.view=S.plan.cur;save();shut();A.tab('tx');A.month(v)},
   psave:()=>{const al=readMoney($('#pa').value),lt=$('#pl').value.trim(),li=/^0*$/.test(lt)&&lt?0:readMoney(lt),hv=$('#ph').value.trim(),have=/^0*(\.0*)?$/.test(hv)?0:money(hv),start=$('#ps').value,now=today().slice(0,7);
     if(!al)return fail('Enter your monthly allowance.');if(li===null)return fail('Enter the most you want to spend.');if(li>al)return fail('The spending limit is more than the allowance.');if(have===null)return fail('Enter your existing savings as a number.');
-    const b=snap(),p=S.plan||={cur:S.wallets[0].cur,steps:[]},last=p.steps.at(-1);p.have=have;p.start=start;
+    const b=snap(),p=S.plan||={cur:base(),steps:[]},last=p.steps.at(-1);p.have=have;p.start=start;
     if(!last)p.steps.push({from:start,allow:al,limit:li});else if(last.allow!==al||last.limit!==li){if(last.from<now)p.steps.push({from:now,allow:al,limit:li});else Object.assign(last,{allow:al,limit:li})}
     touch();shut();tab='budgets';commit('Saved',undoTo(b));scrollTo(0,0)},
   pdel:()=>{const b=snap();delete S.plan;touch();shut();commit('Plan removed',undoTo(b))},
@@ -856,7 +892,7 @@ const A={
   bsave:()=>{const a=readMoney($('#ba').value);if(!a)return fail('Enter a limit above zero.');const b=snap();if(ed.b)ed.b.a=a;else{const c=$('#bc').value,cur=$('#bu').value,x=S.budgets.find(k=>k.c===c&&k.cur===cur);if(x)x.a=a;else S.budgets.push({c,cur,a})}touch();shut();commit('Saved',undoTo(b))},
   bdel:()=>{const b=snap(),x=ed.b;S.budgets=S.budgets.filter(k=>k!==x);touch();shut();commit('Deleted',undoTo(b))},
   backup,csv,restore,
-  dorestore:()=>{const b=snap();S=ed.restore;shut();commit('Backup restored',undoTo(b))},
+  dorestore:()=>{const b=snap();S=ed.restore;shut();commit('Backup restored',undoTo(b));getRate()},
   import:()=>{ed=null;sheet('Import a CSV file',`<p>Use a CSV from your bank, a spreadsheet or another money app. It needs a date and an amount on each row, and you choose which column is which.</p><p style="margin-top:10px">From Excel or Google Sheets, save or download the sheet as CSV first.</p><p style="margin-top:10px;color:var(--soft)">You see a preview before anything is added, and you can undo it.</p><button class="go" data-act="pickcsv">Choose the CSV file</button>`)},
   pickcsv:()=>pick('.csv,.txt,.tsv,text/csv,text/plain',startImport),doimport:doImport,
   clearsample:()=>{const b=snap();S={...fresh(),theme:S.theme,mode:S.mode,show:S.show,till:S.till};commit('Ready for your own entries',undoTo(b))}
@@ -887,8 +923,8 @@ addEventListener('storage',e=>{if(e.key===KEY){const n=load();if(n){S=n;render()
 S=load();
 if(S?.sample&&!S.since&&window.claude)sample();
 if(!S){if(window.claude&&broken===null)sample();else S=fresh()}
-render();
-let seen=today();document.addEventListener('visibilitychange',()=>{if(document.hidden||seen===today())return;if(month===seen.slice(0,7))month=today().slice(0,7);seen=today();calDay='';if(!dlg.open)render()});
+render();getRate();addEventListener('online',getRate);
+let seen=today();document.addEventListener('visibilitychange',()=>{if(!document.hidden)getRate();if(document.hidden||seen===today())return;if(month===seen.slice(0,7))month=today().slice(0,7);seen=today();calDay='';if(!dlg.open)render()});
 wide.addEventListener('change',paint);new MutationObserver(paint).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 navigator.storage?.persist?.().catch(()=>{});
 if('serviceWorker'in navigator&&location.protocol==='https:'&&!window.claude)navigator.serviceWorker.register('sw.js').catch(()=>{});

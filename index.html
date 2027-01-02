@@ -171,8 +171,8 @@ label.f select,.two>select,.vw select{padding-right:34px;text-overflow:ellipsis;
 .when input[type=date]{display:flex;align-items:center}.when input::-webkit-date-and-time-value{text-align:left;margin:0}
 .chk{display:flex;gap:10px;align-items:center;min-height:48px;margin-top:8px}.chk input{width:22px;height:22px;accent-color:var(--act);flex:none}
 .foot{position:sticky;bottom:calc(-14px - env(safe-area-inset-bottom));background:var(--card);padding:8px 0 calc(14px + env(safe-area-inset-bottom));margin-bottom:calc(-14px - env(safe-area-inset-bottom))}
-.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
-.keys button{height:46px;border-radius:12px;background:var(--fill);font-size:22px;font-weight:600;display:grid;place-items:center}
+.keys{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.keys button{height:46px;border-radius:12px;background:var(--fill);font-size:22px;font-weight:600;display:grid;place-items:center}.keys .op{background:color-mix(in srgb,var(--act) 20%,var(--card))}
 .go{display:block;width:100%;min-height:50px;border-radius:14px;background:var(--act);color:var(--onact);font-weight:700;font-size:17px;margin-top:8px;padding:8px 14px}
 .go[disabled]{opacity:.4}
 .alt{display:block;width:100%;min-height:48px;border-radius:14px;border:1.5px solid var(--line);font-weight:600;margin-top:8px;padding:8px 14px}
@@ -411,7 +411,7 @@ function listHTML(){
 const inBrowser=()=>!window.claude&&matchMedia('(pointer:coarse)').matches&&!matchMedia('(display-mode:standalone)').matches&&!navigator.standalone;
 const iPhone=/iPhone|iPad/.test(navigator.userAgent);
 // A newer version on the website is offered on Home instead of waiting for the app to be opened twice.
-const VER=202612291819;
+const VER=202701021247;
 let newer=null,looked=0;
 async function lookUpdate(){
   if(window.claude||!navigator.serviceWorker?.controller||newer||Date.now()-looked<36e5)return;
@@ -573,13 +573,19 @@ let tapOut=false;document.addEventListener('pointerdown',e=>{tapOut=e.target===d
 }
 document.addEventListener('touchstart',()=>{},{passive:true}); // iPhone Safari only shows :active when a touch listener exists
 const fail=m=>{const e=dlg.querySelector('.err');if(e){e.textContent=m;e.scrollIntoView({block:'nearest'})}};
-// "120+45-5" -> 16000 cents, null when unfinished or not above zero
+// "50+20×3" -> 11000 cents. × and ÷ go first, open brackets close themselves, null when unfinished or not above zero.
 function calc(s){
-  const parts=s.replace(/[+−]$/,'').match(/[+−]?[^+−]+/g);if(!parts)return null;let n=0;
-  for(const p of parts){const v=p.replace(/[+−]/,'');if(!/^(\d+\.?\d*|\.\d+)$/.test(v))return null;n+=(p[0]==='−'?-1:1)*Math.round(Number(v)*100)}
-  return n>0&&n<1e13?n:null;
+  s=s.replace(/[+−×÷(]+$/,'');const q=s.match(/\d+\.?\d*|\.\d+|[+−×÷()]/g);if(!q||q.join('')!==s)return null;
+  let i=0,bad=false;
+  const unit=()=>{
+    if(q[i]==='('){i++;const v=sum();if(q[i]===')')i++;else if(i<q.length)bad=true;return v}
+    if(/[\d]/.test(q[i]||''))return Number(q[i++]);bad=true;i++;return 0};
+  const part=()=>{let v=unit();while(q[i]==='×'||q[i]==='÷')v=q[i++]==='×'?v*unit():v/unit();return v};
+  const sum=()=>{let v=part();while(q[i]==='+'||q[i]==='−')v=q[i++]==='+'?v+part():v-part();return v};
+  const v=sum();if(bad||i<q.length||!Number.isFinite(v))return null;
+  const n=Math.round(Number((v*100).toPrecision(15)));return n>0&&n<1e13?n:null;
 }
-const readMoney=s=>calc(String(s).replace(/[,\s]/g,''));
+const readMoney=s=>/[()×÷]/.test(s)?null:calc(String(s).replace(/[,\s]/g,''));
 const plain=a=>String(a/100);
 function entry(t,type){
   const w=wal(S.view)&&!isHistory(wal(S.view))?S.view:wal(S.last)?.cur===S.view?S.last:liveWallets().find(x=>x.cur===vcur())?.id||liveWallets()[0].id;
@@ -601,7 +607,7 @@ function drawEntry(){
   :`<div class="picks">${(few?vis:cs).map(c=>`<button data-act="epick" data-v="${esc(c.id)}" aria-pressed="${c.id===ed.c}">${icon(c.icon,c.h)}<span>${esc(c.name)}</span></button>`).join('')}${few?`<button data-act="eall">${icon('dots',280)}<span>All</span></button>`:''}</div><div class="two" style="margin-bottom:8px"><select id="ew" aria-label="Wallet">${opt(ed.w)}</select>${note}</div>`}
   <div class="when"><button data-act="eday" data-v="${today()}" aria-pressed="${ed.d===today()}">Today</button><button data-act="eday" data-v="${iso(y)}" aria-pressed="${ed.d===iso(y)}">Yesterday</button><input id="ed" type="date" aria-label="Date" value="${ed.d}"></div>
   ${ed.old?`<div class="two"><button class="alt" style="margin:0" data-act="ecopy">Copy to today</button><button class="alt del" style="margin:0" data-act="edel">Delete</button></div>`:''}
-  <div class="foot"><p class="err" role="alert"></p><div class="keys">${['7','8','9','⌫','4','5','6','+','1','2','3','−','.','0','00','C'].map(k=>`<button data-act="key" data-v="${k}" ${k==='⌫'?'aria-label="Delete last digit"':k==='C'?'aria-label="Clear amount"':''}>${k==='⌫'?ic('back'):k}</button>`).join('')}</div><button class="go" data-act="esave">Save</button></div>`);
+  <div class="foot"><p class="err" role="alert"></p><div class="keys">${['7','8','9','÷','⌫','4','5','6','×','C','1','2','3','−','(','.','0','00','+',')'].map(k=>`<button data-act="key" data-v="${k}" ${KEYNAME[k]?`class="op" aria-label="${KEYNAME[k]}"`:''}>${k==='⌫'?ic('back'):k}</button>`).join('')}</div><button class="go" data-act="esave">Save</button></div>`);
   dlg.scrollTop=top;drawAmt();
 }
 // The category this amount usually belongs to: the same amount first, then close amounts if they mostly agree.
@@ -619,18 +625,22 @@ function suggest(){
 }
 function drawAmt(){
   const sg=suggest();$('#sug').innerHTML=sg?`<button data-act="usesug" aria-label="Suggested: ${esc(cat(sg.c).name)}${sg.n?', '+esc(sg.n):''}">${icon(cat(sg.c).icon,cat(sg.c).h)}<span><b>${esc(cat(sg.c).name)}</b><small>${esc(sg.n||'Suggested')}</small></span></button>`:'';
-  const c=wal(ed.w).cur,v=calc(ed.s),sumy=/[+−]/.test(ed.s);
+  const c=wal(ed.w).cur,v=calc(ed.s),sumy=/[+−×÷(]/.test(ed.s);
   const am=$('#amt');am.style.fontSize='';am.innerHTML=`<small>${[sumy?esc(ed.s):'',v?about(v,c):''].filter(Boolean).join(', ')}</small>${sumy?(v?fmt(v,c):'…'):SYM[c]+esc((ed.s||'0').replace(/^\d+/,m=>Number(m).toLocaleString('en-US')))}`;
   for(let z=40;am.scrollWidth>am.clientWidth&&z>20;)am.style.fontSize=--z+'px';
 }
+const KEYNAME={'⌫':'Delete last digit',C:'Clear amount','÷':'Divide','×':'Times','−':'Minus','+':'Plus','(':'Open bracket',')':'Close bracket'};
 function press(k){
   let s=ed.s;
   if(k==='C')s='';else if(k==='⌫')s=s.slice(0,-1);
-  else if(k==='+'||k==='−'){if(!s)return;s=/[+−]$/.test(s)?s.slice(0,-1)+k:s+k}
-  else{const cur=s.split(/[+−]/).pop(),head=s.slice(0,s.length-cur.length);let n=cur;
+  else if('+−×÷'.includes(k)){if(!s||s.endsWith('('))return;s=/[+−×÷]$/.test(s)?s.slice(0,-1)+k:s+k}
+  else if(k==='(')s+=/[\d.)]$/.test(s)?'×(':'('; // 3(20+5) means 3×(20+5)
+  else if(k===')'){if(!/[\d.)]$/.test(s)||s.split('(').length<=s.split(')').length)return;s+=k}
+  else{if(s.endsWith(')'))s+='×';const cur=s.match(/[\d.]*$/)[0],head=s.slice(0,s.length-cur.length);let n=cur;
     if(k==='.'){if(n.includes('.'))return;n=(n||'0')+'.'}else n=(n==='0'?'':n)+k;
     n=n.replace(/^0+(?=\d)/,'');
-    if(!/^\d{0,9}(\.\d{0,2})?$/.test(n)||s.length>40)return;s=head+n}
+    if(!/^\d{0,9}(\.\d{0,2})?$/.test(n))return;s=head+n}
+  if(s.length>40&&s.length>ed.s.length)return;
   ed.s=s;drawAmt();
 }
 const touch=(n=1)=>{S.since+=n};
@@ -639,7 +649,7 @@ function savedMsg(t){
   const{left}=room(),c=S.plan.cur;return left<0?`Saved. ${fmtR(-left,c)} over your limit`:`Saved. ${fmtR(left,c)} left to spend`;
 }
 function saveEntry(){
-  const a=calc(ed.s);if(!a)return fail('Type an amount first.');
+  const a=calc(ed.s);if(!a)return fail(/[+−×÷(]/.test(ed.s)?'This sum needs a result above zero.':'Type an amount first.');
   if(!isDate(ed.d))return fail('Pick a date.');if(!okYear(ed.d))return fail('Check the year in the date.');
   const t={id:ed.old||uid(),t:ed.t,a,w:ed.w,d:ed.d,n:ed.n.trim()};
   if(ed.imp)t.imp=ed.imp;if(ed.x&&ed.old&&curOf(t)===curOf(S.tx.find(x=>x.id===ed.old)))t.x=ed.x;if(ed.sum)t.sum=true;if(ed.bill&&ed.t==='out')t.bill=ed.bill;
@@ -956,8 +966,8 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('keydown',e=>{
   if(!dlg.open||!$('#amt')||e.target.matches('input,select')||e.metaKey||e.ctrlKey)return;
-  const k={Backspace:'⌫','-':'−'}[e.key]||e.key;
-  if(/^[\d.+−⌫]$/.test(k)){e.preventDefault();press(k)}
+  const k={Backspace:'⌫','-':'−','*':'×',x:'×','/':'÷'}[e.key]||e.key;
+  if(/^[\d.+−×÷()⌫]$/.test(k)){e.preventDefault();press(k)}
 });
 addEventListener('storage',e=>{if(e.key===KEY){const n=load();if(n){S=n;render()}}});
 
